@@ -32,13 +32,14 @@ Features:
 %setup -q -n qsearch-%{version}
 
 %build
-%cmake -S . -B build
+%cmake
 %cmake_build
 
 %install
 %cmake_install
-install -Dm644 LICENSE %{buildroot}%{_defaultlicensedir}/%{name}/LICENSE
-install -Dm644 README.md %{buildroot}%{_defaultdocdir}/%{name}/README.md
+# Install LICENSE and README
+install -Dm644 %{_builddir}/%{name}-%{version}/LICENSE %{buildroot}%{_defaultlicensedir}/%{name}/LICENSE
+install -Dm644 %{_builddir}/%{name}-%{version}/README.md %{buildroot}%{_defaultdocdir}/%{name}/README.md
 
 %files
 %license LICENSE
