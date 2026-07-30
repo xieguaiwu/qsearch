@@ -65,17 +65,17 @@ static std::vector<LineInfo> split_lines(const std::string& text) {
 class BoyerMoore {
 public:
     explicit BoyerMoore(const std::string& pattern, bool case_insensitive = false)
-        : pattern_(pattern), case_insensitive_(case_insensitive) {
+        : case_insensitive_(case_insensitive) {
 
+        // Store the effective search pattern (lowercase if case-insensitive)
+        pattern_ = case_insensitive_ ? to_lower(pattern) : pattern;
         pat_len_ = pattern_.size();
         if (pat_len_ == 0) return;
-
-        std::string pat = case_insensitive_ ? to_lower(pattern_) : pattern_;
 
         // Build bad-character skip table
         skip_.resize(256, static_cast<int>(pat_len_));
         for (size_t i = 0; i + 1 < pat_len_; ++i) {
-            unsigned char c = static_cast<unsigned char>(pat[i]);
+            unsigned char c = static_cast<unsigned char>(pattern_[i]);
             skip_[c] = static_cast<int>(pat_len_ - 1 - i);
         }
     }
@@ -91,11 +91,11 @@ public:
 
         if (m > n) return std::string::npos;
 
-        size_t i = m - 1; // current position in text (relative)
+        size_t i = m - 1;
         while (i < n) {
             size_t j = m - 1;
             while (j < m && txt[i] == pattern_[j]) {
-                if (j == 0) return pos + (i - (m - 1));
+                if (j == 0) return pos + i;
                 i--;
                 j--;
             }
@@ -106,14 +106,14 @@ public:
         return std::string::npos;
     }
 
-    // Find all occurrences
+    // Find all occurrences using Boyer-Moore-Horspool
     std::vector<size_t> find_all(const std::string& text, size_t pos = 0) const {
         std::vector<size_t> results;
         while (true) {
             pos = find_in(text, pos);
             if (pos == std::string::npos) break;
             results.push_back(pos);
-            pos += 1; // Advance by 1 to find overlapping matches
+            pos += 1;
         }
         return results;
     }
@@ -147,32 +147,26 @@ static std::vector<MatchResult> search_literal(
     const SearchOptions& opts)
 {
     std::vector<MatchResult> results;
-    BoyerMoore bm(pattern, opts.mode == SearchMode::CaseInsensitive);
+    bool ci = opts.ignore_case || opts.mode == SearchMode::CaseInsensitive;
+    BoyerMoore bm(pattern, ci);
 
     for (const auto& line : lines) {
         if (opts.max_count_per_file > 0 && results.size() >= opts.max_count_per_file) {
             break;
         }
 
-        std::string search_in = (opts.mode == SearchMode::CaseInsensitive)
-                                ? to_lower(line.content)
-                                : line.content;
-        std::string search_pat = (opts.mode == SearchMode::CaseInsensitive)
-                                 ? to_lower(pattern)
-                                 : pattern;
-
-        size_t col = 0;
-        while ((col = search_in.find(search_pat, col)) != std::string::npos) {
+        auto positions = bm.find_all(line.content);
+        for (size_t col : positions) {
             if (opts.max_count_per_file > 0 && results.size() >= opts.max_count_per_file) {
                 break;
             }
 
-            if (!opts.whole_word || is_whole_word_match(line.content, col, search_pat.size())) {
+            size_t match_len = pattern.size();
+            if (!opts.whole_word || is_whole_word_match(line.content, col, match_len)) {
                 results.push_back({line.number, col, line.content,
-                                   line.content.substr(col, search_pat.size()),
+                                   line.content.substr(col, match_len),
                                    {}, {}});
             }
-            col += 1;
         }
     }
     return results;
@@ -185,7 +179,7 @@ static std::vector<MatchResult> search_regex(
 {
     std::vector<MatchResult> results;
     std::regex::flag_type flags = std::regex::ECMAScript;
-    if (opts.mode == SearchMode::CaseInsensitive) {
+    if (opts.ignore_case || opts.mode == SearchMode::CaseInsensitive) {
         flags |= std::regex::icase;
     }
 
@@ -332,8 +326,11 @@ static std::vector<MatchResult> search_field_mode(
     // If user also specified a content pattern, filter matches by that pattern
     if (!pattern.empty() && !all_matches.empty()) {
         std::vector<MatchResult> filtered;
-        BoyerMoore bm(pattern, opts.mode == SearchMode::CaseInsensitive);
+        bool ci = opts.ignore_case || opts.mode == SearchMode::CaseInsensitive;
+        BoyerMoore bm(pattern, ci);
         for (auto& m : all_matches) {
+            if (opts.max_count_per_file > 0 &&
+                filtered.size() >= opts.max_count_per_file) break;
             if (bm.find_in(m.line) != std::string::npos) {
                 filtered.push_back(std::move(m));
             }
@@ -397,11 +394,12 @@ std::vector<MatchResult> search_text(
 FileResults search_file(
     const std::string& path,
     const std::string& pattern,
-    const SearchOptions& opts)
+    const SearchOptions& opts,
+    FileType force_type)
 {
     FileResults result;
     result.path = path;
-    result.type = detect_type(path);
+    result.type = (force_type != FileType::Unknown) ? force_type : detect_type(path);
 
     auto extracted = extract_text(path, result.type);
     if (!extracted.success) {
@@ -421,19 +419,19 @@ FileResults search_file(
 
         // If user also specified a content filter pattern
         if (!pattern.empty()) {
-            SearchOptions filter_opts;
-            filter_opts.mode = SearchMode::CaseInsensitive;
+            SearchOptions filter_opts = search_opts;
+            filter_opts.mode = SearchMode::Literal;
+            filter_opts.context_before = 0;
+            filter_opts.context_after = 0;
+            filter_opts.max_count_per_file = 0;
             auto content_matches = search_text(extracted.content, pattern, filter_opts);
 
-            // Intersect: keep field matches whose line number matches a content match
-            // or whose line number is within context of a content match
+            // Intersect: keep field matches whose line number matches a content match (same line)
             if (!content_matches.empty()) {
                 std::vector<MatchResult> intersected;
                 for (auto& fm : field_matches) {
                     for (auto& cm : content_matches) {
-                        if (fm.line_number == cm.line_number ||
-                            (fm.line_number >= cm.line_number - 1 &&
-                             fm.line_number <= cm.line_number + 1)) {
+                        if (fm.line_number == cm.line_number) {
                             intersected.push_back(fm);
                             break;
                         }
@@ -461,7 +459,8 @@ std::vector<FileResults> search_directory(
     const std::string& pattern,
     const SearchOptions& opts,
     const std::vector<std::string>& glob_include,
-    const std::vector<std::string>& glob_exclude)
+    const std::vector<std::string>& glob_exclude,
+    FileType force_type)
 {
     std::vector<FileResults> all_results;
     fs::path root(dir_path);
@@ -509,10 +508,10 @@ std::vector<FileResults> search_directory(
         }
 
         // Skip binary files that we can't handle
-        auto ft = detect_type(path_str);
-        if (ft == FileType::Unknown) continue;
+        FileType ft = (force_type != FileType::Unknown) ? force_type : detect_type(path_str);
+        if (ft == FileType::Unknown && force_type == FileType::Unknown) continue;
 
-        auto file_results = search_file(path_str, pattern, opts);
+        auto file_results = search_file(path_str, pattern, opts, force_type);
         if (!file_results.matches.empty()) {
             all_results.push_back(std::move(file_results));
         }

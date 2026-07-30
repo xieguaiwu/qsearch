@@ -6,7 +6,7 @@
 #include <fstream>
 #include <iostream>
 #include <sstream>
-#include <sys/stat.h>
+#include <stdexcept>
 
 // ---------------------------------------------------------------------------
 // File type detection helpers
@@ -178,6 +178,22 @@ static std::string read_file(const std::string& path) {
     return buf.str();
 }
 
+// Escape a string for safe use in a shell single-quoted string.
+// POSIX sh: '...' cannot contain '; embedded ' becomes '\'' (end-quote, \', re-quote).
+static std::string shell_escape(const std::string& s) {
+    std::string out;
+    out += '\'';
+    for (char c : s) {
+        if (c == '\'') {
+            out += "'\\''";  // end quote, escaped quote, restart
+        } else {
+            out += c;
+        }
+    }
+    out += '\'';
+    return out;
+}
+
 static std::string exec_cmd(const std::string& cmd) {
     std::array<char, 4096> buffer{};
     std::string result;
@@ -192,8 +208,8 @@ static std::string exec_cmd(const std::string& cmd) {
     }
 
     int rc = pclose(pipe);
-    if (rc != 0) {
-        // Command failed; return partial output if any
+    if (rc != 0 && result.empty()) {
+        // Command failed and produced no output
     }
     return result;
 }
@@ -216,17 +232,18 @@ ExtractResult extract_text(const std::string& path, FileType type) {
     }
 
     if (type == FileType::Pdf) {
-        // Try pdftotext first
-        std::string cmd = "pdftotext \"" + path + "\" - 2>/dev/null";
+        // Try pdftotext first (path escaped for shell safety)
+        std::string escaped = shell_escape(path);
+        std::string cmd = "pdftotext " + escaped + " - 2>/dev/null";
         result.content = exec_cmd(cmd);
         if (result.content.empty()) {
-            // Fallback: try python pdfplumber
+            // Fallback: try python pdfplumber (path via sys.argv, shell-safe)
             std::string py_cmd =
                 "python3 -c \""
                 "import sys; import pdfplumber; "
                 "with pdfplumber.open(sys.argv[1]) as pdf: "
                 "  print('\\n'.join(page.extract_text() or '' for page in pdf.pages))"
-                "\" \"" + path + "\" 2>/dev/null";
+                "\" " + escaped + " 2>/dev/null";
             result.content = exec_cmd(py_cmd);
         }
         result.success = !result.content.empty();
@@ -238,8 +255,9 @@ ExtractResult extract_text(const std::string& path, FileType type) {
     }
 
     if (type == FileType::Docx) {
-        // Try pandoc first
-        std::string cmd = "pandoc \"" + path + "\" -t plain 2>/dev/null";
+        // Try pandoc first (path escaped for shell safety)
+        std::string escaped = shell_escape(path);
+        std::string cmd = "pandoc " + escaped + " -t plain 2>/dev/null";
         result.content = exec_cmd(cmd);
         if (result.content.empty()) {
             // Fallback: try python-docx
@@ -248,7 +266,7 @@ ExtractResult extract_text(const std::string& path, FileType type) {
                 "import sys; import docx; "
                 "doc = docx.Document(sys.argv[1]); "
                 "print('\\n'.join(p.text for p in doc.paragraphs))"
-                "\" \"" + path + "\" 2>/dev/null";
+                "\" " + escaped + " 2>/dev/null";
             result.content = exec_cmd(py_cmd);
         }
         result.success = !result.content.empty();

@@ -1,6 +1,7 @@
 #include "output.h"
 
 #include <algorithm>
+#include <iomanip>
 #include <iostream>
 #include <sstream>
 #include <unistd.h>
@@ -87,9 +88,10 @@ static std::string json_escape(const std::string& s) {
             case '\t': out << "\\t";  break;
             default:
                 if (static_cast<unsigned char>(c) < 0x20) {
-                    out << "\\u" << std::hex
+                    out << "\\u"
+                        << std::hex << std::setw(4) << std::setfill('0')
                         << static_cast<int>(static_cast<unsigned char>(c))
-                        << std::dec;
+                        << std::dec << std::setw(0);
                 } else {
                     out << c;
                 }
@@ -173,10 +175,9 @@ void print_file_results(const FileResults& results, const OutputOptions& opts,
 }
 
 void print_results(const std::vector<FileResults>& results, const OutputOptions& opts) {
+    if (opts.quiet) return;
+
     if (results.empty()) {
-        if (!opts.quiet) {
-            // No output needed for empty results
-        }
         return;
     }
 

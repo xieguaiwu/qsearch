@@ -170,12 +170,19 @@ static CliOptions parse_args(int argc, char* argv[]) {
             opts.search_opts.mode = SearchMode::Literal;
             i++;
         } else if (is_flag(arg, "--extended-regexp", "-E")) {
-            opts.search_opts.mode = SearchMode::Regex;
+            if (opts.search_opts.mode != SearchMode::Field) {
+                opts.search_opts.mode = SearchMode::Regex;
+            }
             i++;
         } else if (is_flag(arg, "--ignore-case", "-i")) {
+            opts.search_opts.ignore_case = true;
             if (opts.search_opts.mode == SearchMode::Literal) {
                 opts.search_opts.mode = SearchMode::CaseInsensitive;
             }
+            i++;
+        } else if (strcmp(arg, "--") == 0) {
+            // POSIX -- option terminator: treat remaining args as positional
+            positional_expected = true;
             i++;
         } else if (is_flag(arg, "--word-regexp", "-w")) {
             opts.search_opts.whole_word = true;
@@ -289,11 +296,38 @@ static CliOptions parse_args(int argc, char* argv[]) {
     return opts;
 }
 
+// Convert a type name string to FileType
+static FileType parse_force_type(const std::string& name) {
+    if (name == "text" || name == "txt") return FileType::Text;
+    if (name == "tex" || name == "latex") return FileType::Tex;
+    if (name == "bib" || name == "bibtex") return FileType::Bib;
+    if (name == "json") return FileType::Json;
+    if (name == "yaml" || name == "yml") return FileType::Yaml;
+    if (name == "csv") return FileType::Csv;
+    if (name == "pdf") return FileType::Pdf;
+    if (name == "docx" || name == "word") return FileType::Docx;
+    if (name == "html" || name == "htm") return FileType::Html;
+    if (name == "xml") return FileType::Xml;
+    if (name == "py" || name == "python") return FileType::Python;
+    if (name == "cpp" || name == "c" || name == "cxx") return FileType::Cpp;
+    if (name == "java") return FileType::Java;
+    return FileType::Unknown;
+}
+
 // ---------------------------------------------------------------------------
 // Main search dispatch
 // ---------------------------------------------------------------------------
 
 int run_search(const CliOptions& opts) {
+    FileType force_type = FileType::Unknown;
+    if (!opts.force_type.empty()) {
+        force_type = parse_force_type(opts.force_type);
+        if (force_type == FileType::Unknown) {
+            std::cerr << "qsearch: unknown type '" << opts.force_type
+                      << "'; use --type-list to see available types\n";
+            return 2;
+        }
+    }
     OutputOptions out_opts = opts.output_opts;
 
     // Ensure context parity between search and output
@@ -308,12 +342,14 @@ int run_search(const CliOptions& opts) {
     }
 
     std::vector<FileResults> all_results;
+    bool had_error = false;
 
     for (const auto& path : paths) {
         fs::path p(path);
 
         if (!fs::exists(p)) {
             std::cerr << "qsearch: '" << path << "': No such file or directory\n";
+            had_error = true;
             continue;
         }
 
@@ -322,12 +358,13 @@ int run_search(const CliOptions& opts) {
             auto dir_results = search_directory(p.string(), opts.pattern,
                                                  opts.search_opts,
                                                  opts.glob_include,
-                                                 opts.glob_exclude);
+                                                 opts.glob_exclude,
+                                                 force_type);
             all_results.insert(all_results.end(),
                                std::make_move_iterator(dir_results.begin()),
                                std::make_move_iterator(dir_results.end()));
         } else if (fs::is_regular_file(p)) {
-            auto file_result = search_file(p.string(), opts.pattern, opts.search_opts);
+            auto file_result = search_file(p.string(), opts.pattern, opts.search_opts, force_type);
             if (!file_result.matches.empty()) {
                 all_results.push_back(std::move(file_result));
             }
@@ -336,7 +373,8 @@ int run_search(const CliOptions& opts) {
 
     print_results(all_results, out_opts);
 
-    return all_results.empty() ? 1 : 0;
+    if (!all_results.empty()) return 0;
+    return had_error ? 2 : 1;
 }
 
 // ---------------------------------------------------------------------------

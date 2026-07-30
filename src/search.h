@@ -40,6 +40,7 @@ struct FieldConfig {
 // Search options
 struct SearchOptions {
     SearchMode mode = SearchMode::Literal;
+    bool ignore_case = false;      // case-insensitive (independent of mode)
     int context_before = 0;
     int context_after = 0;
     bool whole_word = false;
@@ -60,10 +61,12 @@ std::vector<MatchResult> search_text(
 );
 
 // Search a file and return structured results
+// If force_type is not FileType::Unknown, overrides auto-detection
 FileResults search_file(
     const std::string& path,
     const std::string& pattern,
-    const SearchOptions& opts
+    const SearchOptions& opts,
+    FileType force_type = FileType::Unknown
 );
 
 // Recursively search a directory
@@ -72,7 +75,8 @@ std::vector<FileResults> search_directory(
     const std::string& pattern,
     const SearchOptions& opts,
     const std::vector<std::string>& glob_include = {},
-    const std::vector<std::string>& glob_exclude = {}
+    const std::vector<std::string>& glob_exclude = {},
+    FileType force_type = FileType::Unknown
 );
 
 // Generate field-aware regex pattern for a given file type and field name
